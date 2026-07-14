@@ -19,30 +19,6 @@ TIMEOUT_COMANDO_SEGUNDOS = 90
 TIMEOUT_WEB_SEGUNDOS = 30
 
 
-PODS_INTERES = [
-    "ads-runtime-service",
-    "ads-proxy",
-    "bastudio-deployment",
-    "cpe-deploy",
-    "navigator",
-    "zen-minio",
-    "ads-rr-registration",
-]
-
-PODS_INTERES_OPS = [
-    "ops-manager",
-    "my-replica-set",
-]
-
-COMANDO_ESTADO_PODS = (
-    'oc get pods | grep -E "' + "|".join(PODS_INTERES) + '"'
-)
-
-COMANDO_ESTADO_PODS_OPS = (
-    'oc get pods | grep -E "' + "|".join(PODS_INTERES_OPS) + '"'
-)
-
-
 def formatear_salida_comando(comando_visible, salida, error):
     """
     Construye el texto de consola que se inserta como captura.
@@ -177,20 +153,18 @@ def ejecutar_estado_pods(patrones, comando_visible):
 
 def cargar_configuracion():
     """
-    Carga la configuracion de OpenShift desde el archivo .env.
+    Carga las credenciales de OpenShift desde el archivo .env.
     """
     load_dotenv(override=True)
 
     servidor = os.getenv("OPENSHIFT_SERVER", "").strip()
     token = os.getenv("OPENSHIFT_TOKEN", "").strip().strip('"').strip("'")
-    namespace = os.getenv("OPENSHIFT_NAMESPACE", "").strip()
 
     faltantes = [
         nombre
         for nombre, valor in {
             "OPENSHIFT_SERVER": servidor,
             "OPENSHIFT_TOKEN": token,
-            "OPENSHIFT_NAMESPACE": namespace,
         }.items()
         if not valor
     ]
@@ -201,25 +175,7 @@ def cargar_configuracion():
             print(f"- {variable}")
         sys.exit(1)
 
-    return servidor, token, namespace
-
-
-def obtener_variable_entorno(*nombres):
-    """
-    Devuelve el primer valor existente para una lista de nombres de variable.
-    """
-    for nombre in nombres:
-        valor = os.getenv(nombre, "").strip()
-        if valor:
-            return valor
-    return ""
-
-
-def parsear_lista_urls(valor):
-    """
-    Convierte una variable separada por comas en una lista limpia de URLs.
-    """
-    return [url.strip() for url in valor.split(",") if url.strip()]
+    return servidor, token
 
 
 def formatear_certificado_url(url):
@@ -767,37 +723,28 @@ def analizar_pods_error(documento, carpeta_capturas, contador, namespace, pods):
 
 
 def main():
-    servidor, token, namespace_env = cargar_configuracion()
-    config = {}
+    servidor, token = cargar_configuracion()
 
-    if len(sys.argv) > 2 and sys.argv[1] == "--config":
-        with open(sys.argv[2], "r", encoding="utf-8") as archivo_config:
-            config = json.load(archivo_config)
+    if len(sys.argv) != 3 or sys.argv[1] != "--config":
+        print("Uso requerido: python generar_informes.py --config <archivo_config.json>")
+        sys.exit(1)
 
-    namespace = (
-        config.get("namespaces", [{}])[0].get("namespace")
-        if config.get("namespaces")
-        else sys.argv[1] if len(sys.argv) > 1 else namespace_env
-    )
+    with open(sys.argv[2], "r", encoding="utf-8") as archivo_config:
+        config = json.load(archivo_config)
 
-    namespace_ops = (
-        sys.argv[2]
-        if len(sys.argv) > 2 and sys.argv[1] != "--config"
-        else obtener_variable_entorno(
-            "OPENSHIFT_NAMESPACE_OPS",
-            "OPENSHIFT_NAMESPACE_OPERACIONES",
-            "OPENSHIFT_NAMESPACE_OTRO_PROYECTO",
-        )
-    )
-    urls_estado = config.get("urls_estado") or parsear_lista_urls(
-        obtener_variable_entorno("URLS-VERIFICAR-ESTADO", "URLS_VERIFICAR_ESTADO")
-    )
-    urls_certificados = config.get("urls_certificados") or parsear_lista_urls(
-        obtener_variable_entorno(
-            "URLS-CERTIFICADOS",
-            "URLS_CERTIFICADOS",
-        )
-    )
+    namespaces_config = config.get("namespaces") or []
+
+    if not namespaces_config:
+        print("No se recibieron namespaces desde la configuracion.")
+        sys.exit(1)
+
+    namespace = namespaces_config[0].get("namespace", "").strip()
+    if not namespace:
+        print("El primer namespace recibido no tiene nombre valido.")
+        sys.exit(1)
+
+    urls_estado = config.get("urls_estado") or []
+    urls_certificados = config.get("urls_certificados") or []
 
     fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
     carpeta_salida = f"informe_pods_{namespace}_{fecha}"
@@ -820,36 +767,26 @@ def main():
         },
     ]
 
-    if config.get("namespaces"):
-        grupos_pods = []
-        for item in config["namespaces"]:
-            patrones = item.get("pod_patterns") or item.get("patrones") or []
-            comando_estado = 'oc get pods | grep -E "' + "|".join(patrones) + '"'
-            grupos_pods.append(
-                {
-                    "titulo": item.get("label") or "Namespace",
-                    "namespace": item["namespace"],
-                    "patrones": patrones,
-                    "comando_estado": comando_estado,
-                }
-            )
-    else:
-        grupos_pods = [
-            {
-                "titulo": "Pods principales",
-                "namespace": namespace,
-                "patrones": PODS_INTERES,
-                "comando_estado": COMANDO_ESTADO_PODS,
-            }
-        ]
+    grupos_pods = []
+    for item in namespaces_config:
+        namespace_item = (item.get("namespace") or "").strip()
+        patrones = [patron for patron in (item.get("pod_patterns") or item.get("patrones") or []) if patron]
 
-    if namespace_ops and not config.get("namespaces"):
+        if not namespace_item:
+            print("Se recibio un namespace vacio en la configuracion.")
+            sys.exit(1)
+
+        if not patrones:
+            print(f"El namespace {namespace_item} no tiene nombres-pods configurados.")
+            sys.exit(1)
+
+        comando_estado = 'oc get pods | grep -E "' + "|".join(patrones) + '"'
         grupos_pods.append(
             {
-                "titulo": "Pods de operaciones",
-                "namespace": namespace_ops,
-                "patrones": PODS_INTERES_OPS,
-                "comando_estado": COMANDO_ESTADO_PODS_OPS,
+                "titulo": item.get("label") or "Namespace",
+                "namespace": namespace_item,
+                "patrones": patrones,
+                "comando_estado": comando_estado,
             }
         )
 
@@ -935,7 +872,7 @@ def main():
         documento.add_paragraph("No se configuraron URLs para verificar estado.")
     else:
         documento.add_paragraph(
-            "Se ejecuta Invoke-WebRequest para cada URL configurada en URLS-VERIFICAR-ESTADO."
+            "Se ejecuta Invoke-WebRequest para cada URL de estado seleccionada."
         )
 
         for url in urls_estado:
@@ -964,7 +901,7 @@ def main():
         documento.add_paragraph("No se configuraron URLs para verificar certificados.")
     else:
         documento.add_paragraph(
-            "Se consulta el certificado TLS de cada URL HTTPS configurada en URLS-CERTIFICADOS."
+            "Se consulta el certificado TLS de cada URL HTTPS seleccionada."
         )
 
         for url in urls_certificados:

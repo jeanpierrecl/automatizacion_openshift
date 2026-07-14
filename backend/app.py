@@ -74,7 +74,6 @@ def init_db():
             """
         )
         migrate_urls_unique_constraint(conn)
-        seed_urls_from_env(conn)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS report_runs (
@@ -134,20 +133,6 @@ def parse_patterns(value):
     return [item.strip() for item in str(value or "").split(",") if item.strip()]
 
 
-def read_env_values():
-    values = {}
-    env_path = ROOT_DIR / ".env"
-    if not env_path.exists():
-        return values
-
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.strip().startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip()
-    return values
-
-
 def migrate_urls_unique_constraint(conn):
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'urls'"
@@ -174,33 +159,6 @@ def migrate_urls_unique_constraint(conn):
         """
     )
     conn.execute("DROP TABLE urls_old")
-
-
-def parse_csv(value):
-    return [item.strip() for item in str(value or "").split(",") if item.strip()]
-
-
-def seed_urls_from_env(conn):
-    env_values = read_env_values()
-    timestamp = now_iso()
-    seeds = []
-
-    for url in parse_csv(env_values.get("URLS-VERIFICAR-ESTADO")):
-        seeds.append((url, "estado", timestamp, timestamp))
-
-    for url in parse_csv(env_values.get("URLS-CERTIFICADOS") or env_values.get("URL_CERTIFICADOS")):
-        seeds.append((url, "certificado", timestamp, timestamp))
-
-    for url, kind, created_at, updated_at in seeds:
-        exists = conn.execute(
-            "SELECT 1 FROM urls WHERE url = ? AND kind = ?",
-            (url, kind),
-        ).fetchone()
-        if not exists:
-            conn.execute(
-                "INSERT INTO urls (url, kind, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (url, kind, created_at, updated_at),
-            )
 
 
 def list_projects():
@@ -529,7 +487,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return json_response(self, 201, {"url": save_url(payload)})
 
             if parsed.path == "/api/reports/run":
-                return json_response(self, 200, run_report(payload))
+                result = run_report(payload)
+                if result["status"] != "success":
+                    return json_response(
+                        self,
+                        400,
+                        {
+                            "error": "La ejecución terminó con error. Revisa el historial.",
+                            "run": result,
+                        },
+                    )
+                return file_response(self, result["report_path"])
 
             return json_response(self, 404, {"error": "Ruta no encontrada."})
         except Exception as exc:

@@ -26,13 +26,9 @@ Ejemplo:
 ```env
 OPENSHIFT_SERVER=https://api.cluster.example.com:6443
 OPENSHIFT_TOKEN=tu_token
-NAMESPACE=cp4ba-project
-
-URLS-VERIFICAR-ESTADO=https://url-1.example.com/, https://url-2.example.com/
-URLS-CERTIFICADOS=https://url-1.example.com/
 ```
 
-Las URLs se separan con coma. Puedes registrar y modificar namespaces y URLs tambien desde la interfaz.
+Los namespaces, patrones de pods, URLs de estado y URLs de certificados se registran desde la interfaz y se guardan en SQLite.
 
 ## Instalacion
 
@@ -88,6 +84,7 @@ http://127.0.0.1:5173
 ## Notas importantes
 
 - El archivo `.env` contiene secretos y esta ignorado por Git.
+- El `.env` solo debe contener credenciales de conexion a OpenShift.
 - `automatizacion_pods.db` es una base local SQLite y no debe subirse.
 - Las carpetas `informe_pods_*` contienen Word, capturas y salidas generadas; tampoco deben subirse.
 - `Invoke-WebRequest` se ejecuta con `-UseBasicParsing` y timeout para evitar bloqueos por confirmaciones interactivas.

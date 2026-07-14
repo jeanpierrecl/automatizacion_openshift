@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ChevronRight,
-  Download,
   FileText,
   LayoutDashboard,
   Link2,
@@ -27,6 +26,22 @@ async function api(path, options = {}) {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Error inesperado");
   return data;
+}
+
+function getFilenameFromDisposition(disposition, fallback) {
+  const match = /filename="?([^"]+)"?/i.exec(disposition || "");
+  return match?.[1] || fallback;
+}
+
+function saveBlob(blob, filename) {
+  const downloadUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = downloadUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(downloadUrl);
 }
 
 function Modal({ title, children, onClose, footer }) {
@@ -70,7 +85,6 @@ function App() {
   const [selectedEstadoUrls, setSelectedEstadoUrls] = useState([]);
   const [selectedCertUrls, setSelectedCertUrls] = useState([]);
   const [status, setStatus] = useState("");
-  const [lastReport, setLastReport] = useState(null);
   const [running, setRunning] = useState(false);
 
   const estadoUrls = useMemo(() => urls.filter((item) => item.kind === "estado"), [urls]);
@@ -90,6 +104,10 @@ function App() {
     { id: "runs", label: "Informes", icon: FileText },
   ];
 
+  function showToast(message) {
+    setStatus(message);
+  }
+
   async function loadData() {
     const [projectData, urlData, reportData] = await Promise.all([
       api("/api/projects"),
@@ -102,8 +120,18 @@ function App() {
   }
 
   useEffect(() => {
-    loadData().catch((error) => setStatus(error.message));
+    loadData().catch((error) => showToast(error.message));
   }, []);
+
+  useEffect(() => {
+    if (!status) return undefined;
+
+    const timer = window.setTimeout(() => {
+      setStatus("");
+    }, 5000);
+
+    return () => window.clearTimeout(timer);
+  }, [status]);
 
   function openNamespaceModal(namespace = emptyNamespace) {
     setNamespaceForm({
@@ -129,7 +157,7 @@ function App() {
     const path = namespaceForm.id ? `/api/projects/${namespaceForm.id}` : "/api/projects";
     await api(path, { method, body: JSON.stringify(namespaceForm) });
     setNamespaceModalOpen(false);
-    setStatus("Namespace guardado.");
+    showToast("Namespace guardado.");
     await loadData();
   }
 
@@ -139,13 +167,13 @@ function App() {
     const path = urlForm.id ? `/api/urls/${urlForm.id}` : "/api/urls";
     await api(path, { method, body: JSON.stringify(urlForm) });
     setUrlModalOpen(false);
-    setStatus("URL guardada.");
+    showToast("URL guardada.");
     await loadData();
   }
 
   async function remove(path, successMessage) {
     await api(path, { method: "DELETE" });
-    setStatus(successMessage);
+    showToast(successMessage);
     await loadData();
   }
 
@@ -159,7 +187,6 @@ function App() {
 
   function openRunModal() {
     setStatus("");
-    setLastReport(null);
     setSelectedNamespaces(namespaces.map((item) => item.id));
     setSelectedEstadoUrls(estadoUrls.map((item) => item.id));
     setSelectedCertUrls(certUrls.map((item) => item.id));
@@ -169,35 +196,60 @@ function App() {
 
   async function runReport() {
     if (!selectedNamespaces.length) {
-      setStatus("Selecciona al menos un namespace.");
+      showToast("Selecciona al menos un namespace.");
       return;
     }
 
     setRunning(true);
-    setStatus("Ejecutando informe...");
+    showToast("Ejecutando informe...");
     try {
-      const result = await api("/api/reports/run", {
+      const response = await fetch("/api/reports/run", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           project_ids: selectedNamespaces,
           estado_url_ids: selectedEstadoUrls,
           cert_url_ids: selectedCertUrls,
         }),
       });
+
+      if (!response.ok) {
+        let message = "La ejecución terminó con error. Revisa el historial.";
+        try {
+          const data = await response.json();
+          message = data.error || message;
+        } catch {
+          message = `${message} Codigo HTTP ${response.status}.`;
+        }
+        throw new Error(message);
+      }
+
+      const contentType = response.headers.get("Content-Type") || "";
+      if (contentType.includes("application/json")) {
+        const data = await response.json();
+        if (data.status === "success" && data.id) {
+          throw new Error(
+            "El backend activo esta devolviendo JSON en vez del Word. Reinicia el backend con Ctrl+C y vuelve a ejecutar python backend\\app.py."
+          );
+        }
+        throw new Error(data.error || "La ejecución terminó con error. Revisa el historial.");
+      }
+
+      const blob = await response.blob();
+      const filename = getFilenameFromDisposition(
+        response.headers.get("Content-Disposition"),
+        "informe_pods.docx"
+      );
+      saveBlob(blob, filename);
+
       setRunModalOpen(false);
       await loadData();
-      if (result.status === "success") {
-        setLastReport(result);
-        setActiveView("runs");
-        setStatus("Informe generado correctamente.");
-      } else {
-        setLastReport(null);
-        setActiveView("runs");
-        setStatus("La ejecución terminó con error. Revisa el historial.");
-      }
+      setActiveView("runs");
+      showToast("Informe generado y descargado correctamente.");
     } catch (error) {
-      setLastReport(null);
-      setStatus(error.message);
+      await loadData().catch(() => {});
+      setActiveView("runs");
+      showToast(error.message);
     } finally {
       setRunning(false);
     }
@@ -423,13 +475,6 @@ function App() {
               <div>
                 <strong>{run.status}</strong>
                 <span>{run.created_at}</span>
-                {run.report_path && <code>{run.report_path}</code>}
-                {run.status === "success" && run.report_path && (
-                  <a className="download-link" href={`/api/reports/${run.id}/download`}>
-                    <Download size={15} />
-                    Descargar informe
-                  </a>
-                )}
               </div>
             </div>
           ))}
@@ -500,14 +545,8 @@ function App() {
         </header>
 
         {status && (
-          <div className="status">
+          <div className="toast" role="status" aria-live="polite">
             <span>{status}</span>
-            {lastReport && (
-              <a className="status-link" href={`/api/reports/${lastReport.id}/download`}>
-                <Download size={15} />
-                Descargar informe
-              </a>
-            )}
           </div>
         )}
 
