@@ -1,0 +1,52 @@
+# Entorno y secretos
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Base de datos local
+*.db
+*.sqlite
+*.sqlite3
+
+# Informes, capturas y temporales generados
+informe_pods_*/
+informes_generados/
+tmp*.json
+capturas/
+*.docx
+~$*.docx
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.env
+frontend/.env.*
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Archivos internos de Codex/agentes locales
+.agents/
