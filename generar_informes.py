@@ -7,6 +7,7 @@ import hashlib
 import re
 import json
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 from datetime import datetime
 from docx import Document
 from docx.shared import Inches
@@ -143,6 +144,38 @@ def ejecutar_powershell(comando, comando_visible=None, timeout=TIMEOUT_COMANDO_S
     )
 
     return contenido, resultado.returncode
+
+
+def verificar_estado_url(url):
+    """
+    Verifica una URL con Python para que funcione en Windows y Linux sin depender de PowerShell.
+    """
+    comando_visible = f"Verificacion HTTP URL: {url}"
+    contenido = f"> {comando_visible}\n\n"
+
+    try:
+        request = Request(
+            url,
+            headers={
+                "User-Agent": "automatizacion-pods/1.0",
+            },
+        )
+        with urlopen(request, timeout=TIMEOUT_WEB_SEGUNDOS) as response:
+            headers = dict(response.headers.items())
+            body = response.read(4096)
+            contenido += f"StatusCode        : {response.status}\n"
+            contenido += f"StatusDescription : {response.reason}\n"
+            contenido += f"ContentLength     : {headers.get('Content-Length', '(No disponible)')}\n"
+            contenido += "Headers           :\n"
+            for clave_header, valor_header in headers.items():
+                contenido += f"  {clave_header}: {valor_header}\n"
+            contenido += "\nContentPreview    :\n"
+            contenido += body.decode("utf-8", errors="replace")[:1200]
+            return contenido, 0
+    except Exception as exc:
+        contenido += "[STDERR]\n"
+        contenido += f"Error consultando URL: {exc}"
+        return contenido, 1
 
 
 def ejecutar_estado_pods(patrones, comando_visible):
@@ -897,25 +930,16 @@ def agregar_validaciones_urls_globales(documento, carpeta_capturas, contador, ur
     if not urls_estado:
         documento.add_paragraph("No se configuraron URLs globales para verificar estado.")
     else:
-        documento.add_paragraph("Se ejecuta Invoke-WebRequest para cada URL de estado configurada.")
+        documento.add_paragraph("Se verifica el estado HTTP de cada URL configurada.")
 
         for url in urls_estado:
-            comando_visible = f"Invoke-WebRequest -Uri {url} -UseBasicParsing"
-            comando = (
-                f"Invoke-WebRequest -Uri '{url}' "
-                f"-UseBasicParsing -TimeoutSec {TIMEOUT_WEB_SEGUNDOS}"
-            )
-            salida, _ = ejecutar_powershell(
-                comando,
-                comando_visible,
-                timeout=TIMEOUT_WEB_SEGUNDOS + 10,
-            )
+            salida, _ = verificar_estado_url(url)
 
             contador = agregar_salida_como_captura(
                 documento,
                 carpeta_capturas,
                 contador,
-                f"Comando {contador}: {comando_visible}",
+                f"Comando {contador}: Verificacion HTTP URL: {url}",
                 salida,
             )
 
