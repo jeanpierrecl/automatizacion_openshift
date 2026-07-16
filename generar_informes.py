@@ -19,6 +19,29 @@ TIMEOUT_COMANDO_SEGUNDOS = 90
 TIMEOUT_WEB_SEGUNDOS = 30
 
 
+def obtener_directorio_runtime():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def detectar_oc():
+    base = obtener_directorio_runtime()
+    candidatos = [
+        os.path.join(base, "oc.exe"),
+        os.path.join(base, "oc"),
+    ]
+
+    for candidato in candidatos:
+        if os.path.isfile(candidato):
+            return candidato
+
+    return "oc"
+
+
+OC_BIN = detectar_oc()
+
+
 def formatear_salida_comando(comando_visible, salida, error):
     """
     Construye el texto de consola que se inserta como captura.
@@ -126,7 +149,7 @@ def ejecutar_estado_pods(patrones, comando_visible):
     """
     Ejecuta oc get pods y aplica en Python el filtro que en Git Bash se haria con grep.
     """
-    contenido, codigo = ejecutar_comando("oc get pods", comando_visible)
+    contenido, codigo = ejecutar_comando_args([OC_BIN, "get", "pods"], comando_visible)
     lineas = []
     capturando_stderr = False
 
@@ -693,14 +716,20 @@ def analizar_pods_error(documento, carpeta_capturas, contador, namespace, pods):
         documento.add_heading(f"Detalle del pod: {nombre_pod}", level=2)
 
         comandos_pod = [
-            f'oc describe pod "{nombre_pod}"',
-            f'oc logs "{nombre_pod}"',
+            {
+                "visible": f'oc describe pod "{nombre_pod}"',
+                "argumentos": [OC_BIN, "describe", "pod", nombre_pod],
+            },
+            {
+                "visible": f'oc logs "{nombre_pod}"',
+                "argumentos": [OC_BIN, "logs", nombre_pod],
+            },
         ]
 
         salidas_pod = []
 
         for comando in comandos_pod:
-            salida, _ = ejecutar_comando(comando)
+            salida, _ = ejecutar_comando_args(comando["argumentos"], comando["visible"])
             salidas_pod.append(salida)
 
         texto_tecnico_pod = "\n\n".join(salidas_pod)
@@ -717,7 +746,7 @@ def analizar_pods_error(documento, carpeta_capturas, contador, namespace, pods):
                 documento,
                 carpeta_capturas,
                 contador,
-                f"Comando {contador}: {comando}",
+                f"Comando {contador}: {comando['visible']}",
                 salidas_pod[indice],
             )
 
@@ -786,7 +815,7 @@ def ejecutar_ambiente(documento, carpeta_capturas, contador, indice_ambiente, am
 
     comando_login_visible = f"oc login {servidor} --token=***"
     salida, codigo = ejecutar_comando_args(
-        ["oc", "login", f"--token={token}", f"--server={servidor}"],
+        [OC_BIN, "login", f"--token={token}", f"--server={servidor}"],
         comando_login_visible,
     )
     contador = agregar_salida_como_captura(
@@ -811,7 +840,10 @@ def ejecutar_ambiente(documento, carpeta_capturas, contador, indice_ambiente, am
             level=3,
         )
 
-        salida, _ = ejecutar_comando(f"oc project {grupo['namespace']}")
+        salida, _ = ejecutar_comando_args(
+            [OC_BIN, "project", grupo["namespace"]],
+            f"oc project {grupo['namespace']}",
+        )
         contador = agregar_salida_como_captura(
             documento,
             carpeta_capturas,

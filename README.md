@@ -14,7 +14,7 @@ Aplicacion local para generar informes Word de salud de pods en OpenShift. Permi
 
 - Python 3.11 o superior.
 - Node.js y npm.
-- OpenShift CLI (`oc`) instalado y disponible en el PATH.
+- OpenShift CLI (`oc`) instalado en el `PATH` o copiado junto al ejecutable.
 - Acceso de red al cluster OpenShift, por ejemplo red corporativa o VPN si aplica.
 - Credenciales validas para el cluster, ya sea en `.env` o en el Excel.
 
@@ -33,6 +33,35 @@ oc version
 ```
 
 Si `oc` no se reconoce, revisa que la ruta de instalacion haya quedado agregada al `PATH` de Windows.
+
+Tambien puedes usar `oc` en modo portable, sin instalarlo en el sistema. El programa busca primero el binario en la misma carpeta donde se ejecuta:
+
+Windows:
+
+```text
+generador/
+├── generar_desde_excel.exe
+├── configuracion.xlsx
+└── oc.exe
+```
+
+Linux:
+
+```text
+generador/
+├── generar_desde_excel
+├── configuracion.xlsx
+└── oc
+```
+
+En Linux debes dar permisos de ejecucion:
+
+```bash
+chmod +x generar_desde_excel
+chmod +x oc
+```
+
+Si no encuentra `oc` junto al ejecutable, intentara usar el `oc` disponible en el `PATH`.
 
 Tener conexion al cluster significa dos cosas:
 
