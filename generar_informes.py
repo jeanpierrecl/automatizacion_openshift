@@ -151,11 +151,11 @@ def ejecutar_estado_pods(patrones, comando_visible):
     return salida_filtrada, codigo
 
 
-def cargar_configuracion():
+def cargar_configuracion(requerido=True):
     """
     Carga las credenciales de OpenShift desde el archivo .env.
     """
-    load_dotenv(override=True)
+    load_dotenv(override=False)
 
     servidor = os.getenv("OPENSHIFT_SERVER", "").strip()
     token = os.getenv("OPENSHIFT_TOKEN", "").strip().strip('"').strip("'")
@@ -170,6 +170,8 @@ def cargar_configuracion():
     ]
 
     if faltantes:
+        if not requerido:
+            return "", ""
         print("Faltan variables requeridas en .env:")
         for variable in faltantes:
             print(f"- {variable}")
@@ -722,50 +724,9 @@ def analizar_pods_error(documento, carpeta_capturas, contador, namespace, pods):
     return contador, pods_problema
 
 
-def main():
-    servidor, token = cargar_configuracion()
-
-    if len(sys.argv) != 3 or sys.argv[1] != "--config":
-        print("Uso requerido: python generar_informes.py --config <archivo_config.json>")
-        sys.exit(1)
-
-    with open(sys.argv[2], "r", encoding="utf-8") as archivo_config:
-        config = json.load(archivo_config)
-
-    namespaces_config = config.get("namespaces") or []
-
+def construir_grupos_pods(namespaces_config):
     if not namespaces_config:
-        print("No se recibieron namespaces desde la configuracion.")
-        sys.exit(1)
-
-    namespace = namespaces_config[0].get("namespace", "").strip()
-    if not namespace:
-        print("El primer namespace recibido no tiene nombre valido.")
-        sys.exit(1)
-
-    urls_estado = config.get("urls_estado") or []
-    urls_certificados = config.get("urls_certificados") or []
-
-    fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
-    carpeta_salida = f"informe_pods_{namespace}_{fecha}"
-    carpeta_capturas = os.path.join(carpeta_salida, "capturas")
-
-    os.makedirs(carpeta_capturas, exist_ok=True)
-
-    documento = Document()
-
-    documento.add_heading("Informe de salud de pods OpenShift", level=1)
-    documento.add_paragraph(f"Proyecto / Namespace: {namespace}")
-    documento.add_paragraph(f"Fecha de generación: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}")
-    documento.add_paragraph("El presente informe muestra el estado de los pods definidos y el detalle técnico de los pods cuyo estado sea Error.")
-
-    comandos_generales = [
-        {
-            "tipo": "login",
-            "argumentos": ["oc", "login", f"--token={token}", f"--server={servidor}"],
-            "visible": f"oc login {servidor} --token=***",
-        },
-    ]
+        raise ValueError("No se recibieron namespaces desde la configuracion.")
 
     grupos_pods = []
     for item in namespaces_config:
@@ -773,66 +734,81 @@ def main():
         patrones = [patron for patron in (item.get("pod_patterns") or item.get("patrones") or []) if patron]
 
         if not namespace_item:
-            print("Se recibio un namespace vacio en la configuracion.")
-            sys.exit(1)
+            raise ValueError("Se recibio un namespace vacio en la configuracion.")
 
         if not patrones:
-            print(f"El namespace {namespace_item} no tiene nombres-pods configurados.")
-            sys.exit(1)
+            raise ValueError(f"El namespace {namespace_item} no tiene nombres-pods configurados.")
 
-        comando_estado = 'oc get pods | grep -E "' + "|".join(patrones) + '"'
         grupos_pods.append(
             {
                 "titulo": item.get("label") or "Namespace",
                 "namespace": namespace_item,
                 "patrones": patrones,
-                "comando_estado": comando_estado,
+                "comando_estado": 'oc get pods | grep -E "' + "|".join(patrones) + '"',
             }
         )
 
-    documento.add_heading("1. Validaciones generales", level=1)
+    return grupos_pods
 
-    contador = 1
 
-    salida_estado_pods = ""
+def construir_ambientes(config):
+    ambientes = config.get("ambientes") or []
+    if ambientes:
+        return ambientes
 
-    for item in comandos_generales:
-        if item.get("tipo") == "login":
-            salida, codigo = ejecutar_comando_args(item["argumentos"], item["visible"])
-            titulo_comando = item["visible"]
-        else:
-            comando = item["comando"]
-            salida, codigo = ejecutar_comando(comando, item.get("visible"))
-            titulo_comando = item.get("visible", comando)
+    servidor, token = cargar_configuracion(requerido=True)
+    return [
+        {
+            "nombre": config.get("ambiente") or "Principal",
+            "openshift_server": servidor,
+            "openshift_token": token,
+            "namespaces": config.get("namespaces") or [],
+            "urls_estado": config.get("urls_estado") or [],
+            "urls_certificados": config.get("urls_certificados") or [],
+        }
+    ]
 
-        contador = agregar_salida_como_captura(
-            documento,
-            carpeta_capturas,
-            contador,
-            f"Comando {contador}: {titulo_comando}",
-            salida,
-        )
 
-        if item.get("tipo") == "login" and codigo != 0:
-            documento.add_heading("Ejecucion detenida", level=1)
-            documento.add_paragraph(
-                "No se pudo iniciar sesion en OpenShift. Validar OPENSHIFT_SERVER y OPENSHIFT_TOKEN en el archivo .env."
-            )
-            ruta_docx = os.path.join(carpeta_salida, f"informe_pods_{namespace}_{fecha}.docx")
-            documento.save(ruta_docx)
-            print("")
-            print("No se pudo iniciar sesion en OpenShift. Informe parcial generado:")
-            print(ruta_docx)
-            sys.exit(1)
+def ejecutar_ambiente(documento, carpeta_capturas, contador, indice_ambiente, ambiente):
+    nombre_ambiente = (ambiente.get("nombre") or ambiente.get("ambiente") or f"Ambiente {indice_ambiente}").strip()
+    servidor = (ambiente.get("openshift_server") or ambiente.get("server") or "").strip()
+    token = (ambiente.get("openshift_token") or ambiente.get("token") or "").strip().strip('"').strip("'")
+    namespaces_config = ambiente.get("namespaces") or []
 
-    documento.add_heading("2. Análisis de pods con posibles problemas", level=1)
+    if not servidor or not token:
+        raise ValueError(f"El ambiente {nombre_ambiente} no tiene servidor/token configurado.")
 
+    grupos_pods = construir_grupos_pods(namespaces_config)
     pods_problema_total = []
+
+    documento.add_heading(f"{indice_ambiente}. Ambiente: {nombre_ambiente}", level=1)
+    documento.add_heading(f"{indice_ambiente}.1. Validaciones generales", level=2)
+
+    comando_login_visible = f"oc login {servidor} --token=***"
+    salida, codigo = ejecutar_comando_args(
+        ["oc", "login", f"--token={token}", f"--server={servidor}"],
+        comando_login_visible,
+    )
+    contador = agregar_salida_como_captura(
+        documento,
+        carpeta_capturas,
+        contador,
+        f"Comando {contador}: {comando_login_visible}",
+        salida,
+    )
+
+    if codigo != 0:
+        documento.add_paragraph(
+            f"No se pudo iniciar sesion en el ambiente {nombre_ambiente}. Se omiten sus validaciones restantes."
+        )
+        return contador, pods_problema_total
+
+    documento.add_heading(f"{indice_ambiente}.2. Analisis de pods con posibles problemas", level=2)
 
     for grupo in grupos_pods:
         documento.add_heading(
             f"{grupo['titulo']} - Namespace: {grupo['namespace']}",
-            level=2,
+            level=3,
         )
 
         salida, _ = ejecutar_comando(f"oc project {grupo['namespace']}")
@@ -866,14 +842,30 @@ def main():
         )
         pods_problema_total.extend(pods_problema)
 
-    documento.add_heading("3. Validación de páginas", level=1)
+    documento.add_heading(f"{indice_ambiente}.3. Conclusion del ambiente", level=2)
 
-    if not urls_estado:
-        documento.add_paragraph("No se configuraron URLs para verificar estado.")
+    if not pods_problema_total:
+        documento.add_paragraph(
+            "Durante la revision automatica no se identificaron pods en estado Error. "
+            "Se recomienda continuar con el monitoreo periodico del proyecto."
+        )
     else:
         documento.add_paragraph(
-            "Se ejecuta Invoke-WebRequest para cada URL de estado seleccionada."
+            "Durante la revision automatica se identificaron pods en estado Error. "
+            "Se recomienda revisar el detalle del pod, los logs y la interpretacion automatica incluidos en este informe."
         )
+
+    return contador, pods_problema_total
+
+
+def agregar_validaciones_urls_globales(documento, carpeta_capturas, contador, urls_estado, urls_certificados):
+    documento.add_heading("Validaciones globales de URLs", level=1)
+    documento.add_heading("Validacion de paginas", level=2)
+
+    if not urls_estado:
+        documento.add_paragraph("No se configuraron URLs globales para verificar estado.")
+    else:
+        documento.add_paragraph("Se ejecuta Invoke-WebRequest para cada URL de estado configurada.")
 
         for url in urls_estado:
             comando_visible = f"Invoke-WebRequest -Uri {url} -UseBasicParsing"
@@ -895,14 +887,12 @@ def main():
                 salida,
             )
 
-    documento.add_heading("4. Certificados TLS de URLs", level=1)
+    documento.add_heading("Certificados TLS de URLs", level=2)
 
     if not urls_certificados:
-        documento.add_paragraph("No se configuraron URLs para verificar certificados.")
+        documento.add_paragraph("No se configuraron URLs globales para verificar certificados.")
     else:
-        documento.add_paragraph(
-            "Se consulta el certificado TLS de cada URL HTTPS seleccionada."
-        )
+        documento.add_paragraph("Se consulta el certificado TLS de cada URL HTTPS configurada.")
 
         for url in urls_certificados:
             salida = formatear_certificado_url(url)
@@ -915,20 +905,76 @@ def main():
                 salida,
             )
 
-    documento.add_heading("5. Conclusión", level=1)
+    return contador
 
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] != "--config":
+        print("Uso requerido: python generar_informes.py --config <archivo_config.json>")
+        sys.exit(1)
+
+    with open(sys.argv[2], "r", encoding="utf-8") as archivo_config:
+        config = json.load(archivo_config)
+
+    try:
+        ambientes = construir_ambientes(config)
+        primer_namespace = (ambientes[0].get("namespaces") or [{}])[0].get("namespace", "multiambiente")
+    except Exception as exc:
+        print(f"Configuracion invalida: {exc}")
+        sys.exit(1)
+
+    fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
+    nombre_salida = primer_namespace if len(ambientes) == 1 else "multiambiente"
+    carpeta_salida = f"informe_pods_{nombre_salida}_{fecha}"
+    carpeta_capturas = os.path.join(carpeta_salida, "capturas")
+
+    os.makedirs(carpeta_capturas, exist_ok=True)
+
+    documento = Document()
+    documento.add_heading("Informe de salud de pods OpenShift", level=1)
+    documento.add_paragraph(f"Fecha de generacion: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}")
+    documento.add_paragraph(
+        "El presente informe muestra el estado de los pods definidos y el detalle tecnico de los pods cuyo estado sea Error."
+    )
+
+    contador = 1
+    pods_problema_total = []
+    urls_estado = config.get("urls_estado") or []
+    urls_certificados = config.get("urls_certificados") or []
+
+    try:
+        for indice, ambiente in enumerate(ambientes, start=1):
+            contador, pods_problema = ejecutar_ambiente(
+                documento,
+                carpeta_capturas,
+                contador,
+                indice,
+                ambiente,
+            )
+            pods_problema_total.extend(pods_problema)
+
+        contador = agregar_validaciones_urls_globales(
+            documento,
+            carpeta_capturas,
+            contador,
+            urls_estado,
+            urls_certificados,
+        )
+    except Exception as exc:
+        documento.add_heading("Ejecucion detenida", level=1)
+        documento.add_paragraph(str(exc))
+
+    documento.add_heading("Conclusion general", level=1)
     if not pods_problema_total:
         documento.add_paragraph(
-            "Durante la revisión automática no se identificaron pods en estado Error. "
-            "Se recomienda continuar con el monitoreo periódico del proyecto."
+            "Durante la revision automatica no se identificaron pods en estado Error en los ambientes evaluados."
         )
     else:
         documento.add_paragraph(
-            "Durante la revisión automática se identificaron pods en estado Error. "
-            "Se recomienda revisar el detalle del pod, los logs y la interpretacion automatica incluidos en este informe para determinar la causa raiz."
+            "Durante la revision automatica se identificaron pods en estado Error en uno o mas ambientes evaluados."
         )
 
-    ruta_docx = os.path.join(carpeta_salida, f"informe_pods_{namespace}_{fecha}.docx")
+    ruta_docx = os.path.join(carpeta_salida, f"informe_pods_{nombre_salida}_{fecha}.docx")
     documento.save(ruta_docx)
 
     print("")

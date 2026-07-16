@@ -19,6 +19,11 @@ __pycache__/
 *.sqlite
 *.sqlite3
 
+# Configuraciones Excel con credenciales
+configuracion*.xlsx
+configuracion*.xlsm
+configuracion*.xls
+
 # Informes, capturas y temporales generados
 informe_pods_*/
 informes_generados/
@@ -33,6 +38,11 @@ frontend/dist/
 frontend/.vite/
 frontend/.env
 frontend/.env.*
+
+# PyInstaller
+build/
+dist/
+*.spec
 
 # Logs
 *.log

@@ -15,7 +15,29 @@ Aplicacion local para generar informes Word de salud de pods en OpenShift. Permi
 - Python 3.11 o superior.
 - Node.js y npm.
 - OpenShift CLI (`oc`) instalado y disponible en el PATH.
-- Acceso al cluster OpenShift con token valido.
+- Acceso de red al cluster OpenShift, por ejemplo red corporativa o VPN si aplica.
+- Credenciales validas para el cluster, ya sea en `.env` o en el Excel.
+
+## Instalar OpenShift CLI (`oc`)
+
+En Windows, puedes instalar el cliente de OpenShift con `winget`:
+
+```powershell
+winget install --id RedHat.OpenShift-Client -e
+```
+
+Cierra y vuelve a abrir la terminal. Luego valida la instalacion:
+
+```powershell
+oc version
+```
+
+Si `oc` no se reconoce, revisa que la ruta de instalacion haya quedado agregada al `PATH` de Windows.
+
+Tener conexion al cluster significa dos cosas:
+
+- La PC debe poder llegar por red al endpoint del cluster, por ejemplo `https://api...:6443` o el servidor que figure en el Excel.
+- El token debe estar vigente y tener permisos sobre los namespaces que se quieren revisar.
 
 ## Configuracion
 
@@ -81,6 +103,94 @@ http://127.0.0.1:5173
 7. Selecciona los namespaces y URLs a analizar.
 8. Descarga el informe desde el historial.
 
+## Generar desde Excel
+
+Tambien puedes generar el informe sin usar React ni la base SQLite, usando un archivo Excel.
+
+El archivo debe tener estas hojas:
+
+- `Credenciales`: columnas `OPENSHIFT_SERVER`, `OPENSHIFT_TOKEN` y `AMBIENTE`.
+- `Namespaces`: columnas `namespace` y `nombres_pods`. Opcionalmente puede tener `AMBIENTE`.
+- `URLs`: columnas `url` y `tipo`. Estas URLs se evaluan una sola vez como validaciones globales del informe.
+
+Valores validos para `tipo`:
+
+- `estado`
+- `certificado`
+
+Validar el Excel sin ejecutar OpenShift:
+
+```powershell
+python generar_desde_excel.py configuracion.xlsx --dry-run
+```
+
+Generar el informe desde el Excel:
+
+```powershell
+python generar_desde_excel.py configuracion.xlsx
+```
+
+Crear ejecutable autonomo:
+
+```powershell
+pyinstaller --onefile --name generar_desde_excel generar_desde_excel.py
+```
+
+El ejecutable queda en:
+
+```text
+dist\generar_desde_excel.exe
+```
+
+Validar el ejecutable sin ejecutar OpenShift:
+
+```powershell
+dist\generar_desde_excel.exe configuracion.xlsx --dry-run
+```
+
+Generar el informe usando el ejecutable:
+
+```powershell
+dist\generar_desde_excel.exe configuracion.xlsx
+```
+
+Para compartirlo con otra persona, envia una carpeta o `.zip` con:
+
+```text
+generar_desde_excel.exe
+configuracion.xlsx
+README_USO.txt
+```
+
+El `.exe` ya incluye la logica de `generar_informes.py`, por lo que no necesitas enviar ese archivo Python aparte.
+
+El script lee el Excel, arma la configuracion temporal y ejecuta:
+
+```powershell
+python generar_informes.py --config archivo_config.json
+```
+
+El script crea un JSON temporal para ejecutar el generador y lo elimina al finalizar. No subas el Excel al repositorio porque contiene tokens.
+
+Si `Namespaces` no tiene columna `AMBIENTE`, esos namespaces aplican para todos los ambientes definidos en `Credenciales`.
+
+En el informe, cada ambiente se muestra como una seccion principal:
+
+```text
+1. Ambiente: dev
+   1.1. Validaciones generales
+   1.2. Analisis de pods con posibles problemas
+   1.3. Conclusion del ambiente
+
+2. Ambiente: qa
+   2.1. Validaciones generales
+   ...
+
+Validaciones globales de URLs
+   Validacion de paginas
+   Certificados TLS de URLs
+```
+
 ## Notas importantes
 
 - El archivo `.env` contiene secretos y esta ignorado por Git.
@@ -95,7 +205,7 @@ http://127.0.0.1:5173
 Validar sintaxis Python:
 
 ```powershell
-python -m py_compile generar_informes.py backend\app.py
+python -m py_compile generar_informes.py generar_desde_excel.py backend\app.py
 ```
 
 Compilar frontend:
@@ -116,6 +226,7 @@ npm run build
 │   ├── package.json
 │   └── vite.config.js
 ├── generar_informes.py
+├── generar_desde_excel.py
 ├── requirements.txt
 ├── .gitignore
 └── README.md
