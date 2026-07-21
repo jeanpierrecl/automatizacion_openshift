@@ -18,6 +18,17 @@ import textwrap
 
 TIMEOUT_COMANDO_SEGUNDOS = 90
 TIMEOUT_WEB_SEGUNDOS = 30
+ESTADOS_PODS_PROBLEMA = (
+    "Error",
+    "Pending",
+    "Failed",
+    "CrashLoopBackOff",
+    "ImagePullBackOff",
+    "ErrImagePull",
+)
+ESTADOS_PODS_PROBLEMA_NORMALIZADOS = {
+    estado.lower() for estado in ESTADOS_PODS_PROBLEMA
+}
 
 
 def obtener_directorio_runtime():
@@ -440,10 +451,10 @@ def extraer_pods_desde_salida(salida_comando, patrones):
 
 def pod_tiene_problema(pod):
     """
-    Detecta solo pods cuyo STATUS sea Error.
+    Detecta pods cuyo STATUS requiere revision tecnica.
     """
-    status = pod["status"]
-    return status == "Error"
+    status = (pod.get("status") or "").strip().lower()
+    return status in ESTADOS_PODS_PROBLEMA_NORMALIZADOS
 
 
 def buscar_evidencias(texto, patrones, limite=4):
@@ -469,6 +480,31 @@ def buscar_evidencias(texto, patrones, limite=4):
         evidencias.append("Se detecto el patron en la salida tecnica del pod.")
 
     return evidencias
+
+
+def normalizar_evidencia(evidencia):
+    """
+    Normaliza espacios y mayusculas para comparar evidencias repetidas.
+    """
+    return re.sub(r"\s+", " ", evidencia.strip()).lower()
+
+
+def deduplicar_evidencias(evidencias):
+    """
+    Conserva el orden original y evita lineas duplicadas en el informe.
+    """
+    evidencias_unicas = []
+    vistas = set()
+
+    for evidencia in evidencias:
+        clave = normalizar_evidencia(evidencia)
+        if not clave or clave in vistas:
+            continue
+
+        vistas.add(clave)
+        evidencias_unicas.append(evidencia)
+
+    return evidencias_unicas
 
 
 def extraer_info_contenedor_describe(texto_describe):
@@ -587,11 +623,96 @@ def interpretar_error_pod(nombre_pod, estado_pod, texto_tecnico, namespace):
     Interpreta errores comunes de Kubernetes/OpenShift usando reglas locales.
     """
     texto_lower = texto_tecnico.lower()
+    estado_normalizado = (estado_pod or "").strip().lower()
     info_contenedor = extraer_info_contenedor_describe(texto_tecnico)
     destinos_red = extraer_destinos_red(texto_tecnico)
     servicio_destino = destinos_red["servicios"][0] if destinos_red["servicios"] else None
     ip_destino = destinos_red["ips"][0] if destinos_red["ips"] else None
     error_reportado = destinos_red["error_reportado"]
+    evidencias_base = [
+        f"Pod: {nombre_pod}",
+        f"Contenedor afectado: {info_contenedor['contenedor']}",
+        f"Estado del contenedor: {info_contenedor['estado']}",
+        f"Reason: {info_contenedor['reason']}",
+        f"Exit Code: {info_contenedor['exit_code']}",
+    ]
+
+    interpretaciones_estado = {
+        "pending": {
+            "patrones": [
+                "pending",
+                "failedscheduling",
+                "insufficient",
+                "persistentvolumeclaim",
+                "pod has unbound immediate persistentvolumeclaims",
+                "taint",
+                "toleration",
+                "node(s)",
+                "0/",
+            ],
+            "causa": (
+                "El pod permanece en Pending porque OpenShift todavia no pudo programarlo o completar los recursos "
+                "necesarios para iniciar. Usualmente se relaciona con falta de CPU/memoria, PVC pendiente, taints, "
+                "afinidad o restricciones del scheduler."
+            ),
+            "recomendacion": (
+                "Revisar los eventos del describe del pod, disponibilidad de nodos, cuotas del namespace, requests/limits, "
+                "PVC asociados, taints/tolerations y reglas de afinidad."
+            ),
+        },
+        "failed": {
+            "patrones": ["failed", "exit code", "terminated", "reason:", "error"],
+            "causa": (
+                "El pod termino en estado Failed, lo que indica que uno o mas contenedores finalizaron con error "
+                "y el ciclo de ejecucion del pod no pudo completarse correctamente."
+            ),
+            "recomendacion": (
+                "Revisar el Reason, Exit Code y los logs del contenedor afectado. Validar tambien cambios recientes "
+                "en configuracion, secretos, imagenes y dependencias usadas durante el arranque."
+            ),
+        },
+        "crashloopbackoff": {
+            "patrones": ["crashloopbackoff", "back-off restarting failed container", "exit code", "exception", "error"],
+            "causa": (
+                "El contenedor inicia, falla y OpenShift intenta reiniciarlo repetidamente, generando el estado "
+                "CrashLoopBackOff."
+            ),
+            "recomendacion": (
+                "Revisar las primeras lineas de error del log, variables de entorno, Secrets, ConfigMaps, health checks, "
+                "comandos de inicio y disponibilidad de dependencias externas."
+            ),
+        },
+        "imagepullbackoff": {
+            "patrones": ["imagepullbackoff", "errimagepull", "pull access denied", "manifest unknown", "unauthorized"],
+            "causa": (
+                "OpenShift no puede descargar la imagen del contenedor. Puede ser un tag inexistente, registry inaccesible, "
+                "credenciales imagePullSecret invalidas o permisos insuficientes."
+            ),
+            "recomendacion": (
+                "Validar nombre de imagen, tag, registry, conectividad, imagePullSecret y permisos de acceso al repositorio."
+            ),
+        },
+        "errimagepull": {
+            "patrones": ["errimagepull", "imagepullbackoff", "pull access denied", "manifest unknown", "unauthorized"],
+            "causa": (
+                "OpenShift fallo al intentar descargar la imagen del contenedor. Normalmente es el primer intento fallido "
+                "antes de pasar a ImagePullBackOff."
+            ),
+            "recomendacion": (
+                "Validar nombre de imagen, tag, registry, conectividad, imagePullSecret y permisos de acceso al repositorio."
+            ),
+        },
+    }
+
+    if estado_normalizado in interpretaciones_estado:
+        regla_estado = interpretaciones_estado[estado_normalizado]
+        return {
+            "pod": nombre_pod,
+            "estado": estado_pod,
+            "causa": regla_estado["causa"],
+            "recomendacion": regla_estado["recomendacion"],
+            "evidencias": evidencias_base + buscar_evidencias(texto_tecnico, regla_estado["patrones"]),
+        }
 
     if servicio_destino and error_reportado and "connection refused" in error_reportado.lower():
         servicio = obtener_nombre_servicio(servicio_destino["host"], namespace)
@@ -622,12 +743,7 @@ def interpretar_error_pod(nombre_pod, estado_pod, texto_tecnico, namespace):
                 "no tiene endpoints saludables o el proceso backend no esta escuchando en dicho puerto."
             ),
             "recomendacion": recomendacion,
-            "evidencias": [
-                f"Pod: {nombre_pod}",
-                f"Contenedor afectado: {info_contenedor['contenedor']}",
-                f"Estado del contenedor: {info_contenedor['estado']}",
-                f"Reason: {info_contenedor['reason']}",
-                f"Exit Code: {info_contenedor['exit_code']}",
+            "evidencias": evidencias_base + [
                 f"Destino interno: {servicio_texto}:{puerto_texto}",
                 f"IP destino: {ip_texto}",
                 f"Error reportado: {error_reportado}",
@@ -689,13 +805,7 @@ def interpretar_error_pod(nombre_pod, estado_pod, texto_tecnico, namespace):
                 "estado": estado_pod,
                 "causa": regla["causa"],
                 "recomendacion": regla["recomendacion"],
-                "evidencias": [
-                    f"Pod: {nombre_pod}",
-                    f"Contenedor afectado: {info_contenedor['contenedor']}",
-                    f"Estado del contenedor: {info_contenedor['estado']}",
-                    f"Reason: {info_contenedor['reason']}",
-                    f"Exit Code: {info_contenedor['exit_code']}",
-                ] + buscar_evidencias(texto_tecnico, regla["patrones"]),
+                "evidencias": evidencias_base + buscar_evidencias(texto_tecnico, regla["patrones"]),
             }
 
     return {
@@ -703,12 +813,7 @@ def interpretar_error_pod(nombre_pod, estado_pod, texto_tecnico, namespace):
         "estado": estado_pod,
         "causa": "No se pudo determinar automaticamente una causa especifica con las reglas actuales.",
         "recomendacion": "Revisar el describe y logs adjuntos. Si el patron se repite, se puede agregar una nueva regla al script.",
-        "evidencias": [
-            f"Pod: {nombre_pod}",
-            f"Contenedor afectado: {info_contenedor['contenedor']}",
-            f"Estado del contenedor: {info_contenedor['estado']}",
-            f"Reason: {info_contenedor['reason']}",
-            f"Exit Code: {info_contenedor['exit_code']}",
+        "evidencias": evidencias_base + [
             "No se encontraron patrones conocidos en la salida capturada.",
         ],
     }
@@ -723,7 +828,7 @@ def agregar_interpretacion(documento, interpretacion):
     documento.add_paragraph(f"Causa probable: {interpretacion['causa']}")
     documento.add_paragraph("Evidencia encontrada:")
 
-    for evidencia in interpretacion["evidencias"]:
+    for evidencia in deduplicar_evidencias(interpretacion["evidencias"]):
         documento.add_paragraph(f"- {evidencia}")
 
     documento.add_paragraph(f"Recomendacion: {interpretacion['recomendacion']}")
@@ -731,15 +836,19 @@ def agregar_interpretacion(documento, interpretacion):
 
 def analizar_pods_error(documento, carpeta_capturas, contador, namespace, pods):
     """
-    Agrega al informe el detalle, logs e interpretacion de pods en estado Error.
+    Agrega al informe el detalle, logs e interpretacion de pods en estados problematicos.
     """
     pods_problema = [pod for pod in pods if pod_tiene_problema(pod)]
 
     if not pods_problema:
-        documento.add_paragraph("No se encontraron pods con estado Error.")
+        documento.add_paragraph(
+            "No se encontraron pods en estados problematicos."
+        )
         return contador, pods_problema
 
-    documento.add_paragraph(f"Se encontraron {len(pods_problema)} pod(s) con estado Error:")
+    documento.add_paragraph(
+        f"Se encontraron {len(pods_problema)} pod(s) en estados problematicos:"
+    )
 
     for pod in pods_problema:
         documento.add_paragraph(f"- {pod['linea']}")
@@ -911,12 +1020,12 @@ def ejecutar_ambiente(documento, carpeta_capturas, contador, indice_ambiente, am
 
     if not pods_problema_total:
         documento.add_paragraph(
-            "Durante la revision automatica no se identificaron pods en estado Error. "
+            "Durante la revision automatica no se identificaron pods en estados problematicos. "
             "Se recomienda continuar con el monitoreo periodico del proyecto."
         )
     else:
         documento.add_paragraph(
-            "Durante la revision automatica se identificaron pods en estado Error. "
+            "Durante la revision automatica se identificaron pods en estados problematicos. "
             "Se recomienda revisar el detalle del pod, los logs y la interpretacion automatica incluidos en este informe."
         )
 
@@ -990,7 +1099,7 @@ def main():
     documento.add_heading("Informe de salud de pods OpenShift", level=1)
     documento.add_paragraph(f"Fecha de generacion: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}")
     documento.add_paragraph(
-        "El presente informe muestra el estado de los pods definidos y el detalle tecnico de los pods cuyo estado sea Error."
+        "El presente informe muestra el estado de los pods definidos y el detalle tecnico de los pods cuyo estado sea problematico."
     )
 
     contador = 1
@@ -1023,11 +1132,11 @@ def main():
     documento.add_heading("Conclusion general", level=1)
     if not pods_problema_total:
         documento.add_paragraph(
-            "Durante la revision automatica no se identificaron pods en estado Error en los ambientes evaluados."
+            "Durante la revision automatica no se identificaron pods en estados problematicos en los ambientes evaluados."
         )
     else:
         documento.add_paragraph(
-            "Durante la revision automatica se identificaron pods en estado Error en uno o mas ambientes evaluados."
+            "Durante la revision automatica se identificaron pods en estados problematicos en uno o mas ambientes evaluados."
         )
 
     ruta_docx = os.path.join(carpeta_salida, f"informe_pods_{nombre_salida}_{fecha}.docx")
